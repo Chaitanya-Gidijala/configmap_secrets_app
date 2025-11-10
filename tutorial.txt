@@ -1,0 +1,288 @@
+# Kubernetes ConfigMaps and Secrets Tutorial
+
+This tutorial will guide you through creating a simple Node.js application, containerizing it with Docker, pushing it to Docker Hub, and deploying it on Kubernetes using ConfigMaps and Secrets.
+
+## 1. Project Structure
+
+```
+configmap_secrets/
+├── node-app/
+│   ├── app.js
+│   ├── package.json
+│   └── Dockerfile
+└── kubernetes/
+    ├── configmap.yaml
+    ├── secret.yaml
+    ├── deployment.yaml
+    └── service.yaml
+```
+
+## 2. Node.js Application (`node-app/`)
+
+The `node-app` directory contains a simple Express.js application.
+
+### `node-app/package.json`
+```json
+{
+  "name": "node-config-secret-app",
+  "version": "1.0.0",
+  "description": "A simple Node.js app to demonstrate Kubernetes ConfigMaps and Secrets",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
+```
+
+### `node-app/app.js`
+This application reads `APP_NAME` and `ENVIRONMENT` from environment variables (ConfigMap) and `api_key` from a mounted file (`/etc/secret/api_key`) (Secret).
+
+```javascript
+const express = require('express');
+const app = express();
+const port = process.env.PORT || 3000;
+
+// Read configuration from environment variables (ConfigMap)
+const appName = process.env.APP_NAME || 'Default App';
+const environment = process.env.ENVIRONMENT || 'development';
+
+// Read sensitive information from a file (Secret)
+let api_key = 'NOT_SET';
+try {
+  api_key = require('fs').readFileSync('/etc/secret/api_key', 'utf8').trim();
+} catch (err) {
+  console.log('API Key file not found or unreadable:', err.message);
+}
+
+app.get('/', (req, res) => {
+  res.send(`
+    <h1>Hello from ${appName}!</h1>
+    <p>Environment: ${environment}</p>
+    <p>API Key: ${api_key}</p>
+  `);
+});
+
+app.listen(port, () => {
+  console.log(`${appName} app listening at http://localhost:${port}`);
+});
+```
+
+### `node-app/Dockerfile`
+This Dockerfile builds the Node.js application.
+
+```dockerfile
+FROM node:18-alpine
+
+WORKDIR /app
+
+COPY package*.json ./
+
+RUN npm install
+
+COPY . .
+
+EXPOSE 3000
+
+CMD ["npm", "start"]
+```
+
+## 3. Kubernetes Configuration (`kubernetes/`)
+
+This directory contains all the Kubernetes YAML files.
+
+### `kubernetes/configmap.yaml`
+Defines a ConfigMap named `app-config` with `APP_NAME` and `ENVIRONMENT` data.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  APP_NAME: "My K8s App"
+  ENVIRONMENT: "production"
+```
+
+### `kubernetes/secret.yaml`
+Defines a Secret named `app-secret` with a base64 encoded `api_key`.
+
+**Note:** Secrets in Kubernetes are not encrypted at rest by default. For production environments, consider using external secret management solutions like Vault or cloud-provider specific secret stores.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: app-secret
+type: Opaque
+data:
+  # This is a base64 encoded string of "my_super_secret_api_key"
+  api_key: bXlfc3VwZXJfc2VjcmV0X2FwaV9rZXk=
+```
+
+### `kubernetes/deployment.yaml`
+Defines a Deployment for the Node.js application. It uses the Docker image we pushed, mounts the ConfigMap as environment variables, and the Secret as a volume.
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-app-deployment
+  labels:
+    app: node-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: node-app
+  template:
+    metadata:
+      labels:
+        app: node-app
+    spec:
+      containers:
+      - name: node-app
+        image: chaitanyagidijala123/config-secret-app:v1
+        ports:
+        - containerPort: 3000
+        envFrom:
+        - configMapRef:
+            name: app-config
+        volumeMounts:
+        - name: secret-volume
+          mountPath: "/etc/secret"
+          readOnly: true
+      volumes:
+      - name: secret-volume
+        secret:
+          secretName: app-secret
+```
+
+### `kubernetes/service.yaml`
+Defines a Service to expose the Node.js application. It uses `LoadBalancer` type to make the application accessible externally.
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-app-service
+spec:
+  selector:
+    app: node-app
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 3000
+  type: LoadBalancer
+```
+
+## 4. Commands to Run
+
+Follow these steps to deploy and test your application on Kubernetes:
+
+1.  **Navigate to the `node-app` directory:**
+    ```bash
+    cd node-app
+    ```
+
+2.  **Install Node.js dependencies (already done by me):**
+    ```bash
+    npm install
+    ```
+
+3.  **Build the Docker image (already done by me):**
+    ```bash
+    docker build -t chaitanyagidijala123/config-secret-app:v1 .
+    ```
+
+4.  **Push the Docker image to Docker Hub (already done by me):**
+    *(Make sure you are logged in to Docker Hub: `docker login`)*
+    ```bash
+    docker push chaitanyagidijala123/config-secret-app:v1
+    ```
+
+5.  **Navigate to the `kubernetes` directory:**
+    ```bash
+    cd ../kubernetes
+    ```
+
+6.  **Apply the ConfigMap:**
+    ```bash
+    kubectl apply -f configmap.yaml
+    ```
+
+7.  **Apply the Secret:**
+    ```bash
+    kubectl apply -f secret.yaml
+    ```
+
+8.  **Apply the Deployment:**
+    ```bash
+    kubectl apply -f deployment.yaml
+    ```
+
+9.  **Apply the Service:**
+    ```bash
+    kubectl apply -f service.yaml
+    ```
+
+10. **Check the status of your deployment:**
+    ```bash
+    kubectl get pods -l app=node-app
+    kubectl get deployments
+    kubectl get services
+    ```
+
+11. **Get the external IP of the service:**
+    It might take a few minutes for the `EXTERNAL-IP` to be assigned if you are running on a cloud provider. For Minikube, you can use `minikube service node-app-service`.
+    ```bash
+    kubectl get service node-app-service
+    ```
+    Once you have the `EXTERNAL-IP`, you can access your application in a web browser.
+
+12. **Clean up (optional):**
+    ```bash
+    kubectl delete -f service.yaml
+    kubectl delete -f deployment.yaml
+    kubectl delete -f secret.yaml
+    kubectl delete -f configmap.yaml
+    ```
+
+This tutorial demonstrates how to use ConfigMaps for non-sensitive configuration and Secrets for sensitive data, both injected into your Kubernetes pods.
+
+## 5. Application Flow: How ConfigMaps and Secrets Work
+
+This section explains the detailed flow of how the Node.js application interacts with Kubernetes ConfigMaps and Secrets.
+
+### 5.1 Node.js Application (`node-app/app.js`)
+
+*   **Configuration Retrieval:** The application is designed to dynamically fetch configuration. It reads `APP_NAME` and `ENVIRONMENT` values from its runtime environment variables.
+*   **Secret Retrieval:** For sensitive data, the application attempts to read the `api_key` from a specific file path: `/etc/secret/api_key`. This path is where Kubernetes will mount the Secret data.
+
+### 5.2 Kubernetes ConfigMap (`kubernetes/configmap.yaml`)
+
+*   **Definition:** The `configmap.yaml` defines a Kubernetes resource called `ConfigMap` named `app-config`. It stores non-sensitive configuration data, such as `APP_NAME` and `ENVIRONMENT`, as key-value pairs.
+*   **Injection Mechanism:** In the `deployment.yaml`, the `envFrom` field is used to instruct Kubernetes to take all key-value pairs from the `app-config` ConfigMap and inject them as environment variables into the `node-app` container.
+*   **Application Consumption:** When the Node.js application starts, its environment will automatically contain these variables. The `process.env.APP_NAME` and `process.env.ENVIRONMENT` calls in `app.js` will then successfully retrieve these values.
+
+### 5.3 Kubernetes Secret (`kubernetes/secret.yaml`)
+
+*   **Definition:** The `secret.yaml` defines a Kubernetes `Secret` named `app-secret`. It holds sensitive data, like `api_key`. The data in a Secret is base64 encoded for transmission and storage within Kubernetes. 
+    **Important Note:** Base64 encoding is not encryption. For robust security in production, consider integrating with external secret management systems (e.g., HashiCorp Vault, cloud-specific secret managers) that provide encryption at rest and advanced access controls.
+*   **Injection Mechanism:** In the `deployment.yaml`:
+    *   A `volume` named `secret-volume` is defined, referencing the `app-secret`.
+    *   This `secret-volume` is then `volumeMounts` into the `node-app` container at the path `/etc/secret`. This makes the `api_key` available as a file within the container's filesystem at `/etc/secret/api_key`.
+*   **Application Consumption:** The Node.js application then reads this file using `fs.readFileSync('/etc/secret/api_key')`, retrieving the sensitive API key.
+
+### 5.4 Kubernetes Deployment (`kubernetes/deployment.yaml`)
+
+*   **Orchestration:** This YAML file describes the desired state for your application's deployment, including the Docker image (`chaitanyagidijala123/config-secret-app:v1`), replica count, and how to connect to ConfigMaps and Secrets.
+*   **ConfigMap Integration:** The `envFrom` directive in the container specification pulls all data from `app-config` and exposes it as environment variables.
+*   **Secret Integration:** The `volumes` section defines a volume from `app-secret`, and `volumeMounts` maps this volume to a specific path (`/etc/secret`) inside the container, making the secret content available as files.
+
+### 5.5 Kubernetes Service (`kubernetes/service.yaml`)
+
+*   **Exposure:** This file defines how the deployed application pods are exposed to network traffic. It targets pods with the label `app: node-app`.
+*   **External Access:** The `type: LoadBalancer` is specified to provision an external IP address (on supported cloud providers or with tools like Minikube), allowing the application to be accessed from outside the Kubernetes cluster via standard HTTP on port 80, which is then forwarded to the container's port 3000.
